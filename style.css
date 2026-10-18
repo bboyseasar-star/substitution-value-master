@@ -129,6 +129,11 @@ math-field::part(virtual-keyboard-toggle),math-field::part(menu-toggle){display:
   font-size:1.5vh;padding:.25vh 1vw;border-radius:20px;
 }
 .correction-label{font-weight:700;color:#92400e;margin-right:.5vw}
+/* 採点の一言（×・△のときの直し方） */
+.correction-msg{font-weight:700;color:#7c2d12;background:#ffedd5;border-radius:8px;padding:.4vh .8vw}
+/* △（値は合っているが表し方を直す。0点） */
+.correction-card.is-partial{background:#fefce8;border-color:#a16207}
+.correction-card.is-partial .correction-title{background:#a16207}
 
 /* ── 左右2カラム固定（最初から右にヒント欄の幅を確保。ヒントが増えても左は動かない） ── */
 .quiz-main{justify-content:center}

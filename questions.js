@@ -10,6 +10,9 @@ function expression2(a,b){
   const second=term(Math.abs(b),'y');
   return b<0?`${term(a,'x')}-${second}`:`${term(a,'x')}+${second}`;
 }
+// 係数 × (代入した数) の表示（係数 1 は書かない、-1 は - だけ）
+// 代入した数が 0 のときは「-0」「+0」にならないよう、かけ算のまま書く（-1×0）
+function coefTimes(a,p){ return p==='0'?`${a}\\times0`:a===1?p:a===-1?`-${p}`:`${a}\\times${p}`; }
 function makeQuestion({level,values,expr,answer,hints,solution,key}){
   return {level,label:'次の式の値を求めなさい',display:`\\(${values}\\) のとき`,
     extra:`<div class="target-expression">\\(${expr}\\)</div>`,
@@ -18,7 +21,7 @@ function makeQuestion({level,values,expr,answer,hints,solution,key}){
 }
 function genLevel1(){
   const a=nonZero(),b=RNG(-5,5),x=RNG(-5,5),expr=expression1(a,b),answer=a*x+b;
-  const sub=`${a}\\times${paren(x)}${b===0?'':signed(b)}`;
+  const sub=`${coefTimes(a,paren(x))}${b===0?'':signed(b)}`;
   return makeQuestion({level:1,values:`x=${x}`,expr,answer,key:`${x}|${expr}`,
     hints:[`\\(x\\) を \\(${paren(x)}\\) に置きかえよう。負の数にはカッコをつけるよ。`,
       `代入すると \\(${sub}\\)。かけ算を先に計算しよう。`,`答えは \\(${answer}\\)`],
@@ -26,8 +29,8 @@ function genLevel1(){
 }
 function genLevel2(){
   const a=nonZero(),b=nonZero(),x=RNG(-5,5),y=RNG(-5,5),expr=expression2(a,b),answer=a*x+b*y;
-  const second=b<0?`-${Math.abs(b)}\\times${paren(y)}`:`+${b}\\times${paren(y)}`;
-  const sub=`${a}\\times${paren(x)}${second}`;
+  const second=b<0?`-${Math.abs(b)===1&&y!==0?paren(y):`${Math.abs(b)}\\times${paren(y)}`}`:`+${b===1&&y!==0?paren(y):`${b}\\times${paren(y)}`}`;
+  const sub=`${coefTimes(a,paren(x))}${second}`;
   return makeQuestion({level:2,values:`x=${x},\\ y=${y}`,expr,answer,key:`${x}|${y}|${expr}`,
     hints:[`\\(x\\) を \\(${paren(x)}\\) に、\\(y\\) を \\(${paren(y)}\\) に置きかえよう。`,
       `代入すると \\(${sub}\\)。かけ算を先に計算しよう。`,`答えは \\(${answer}\\)`],

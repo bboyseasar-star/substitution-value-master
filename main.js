@@ -1,5 +1,48 @@
 // main.js ── 代入と式の値
 'use strict';
+
+/* ===== 採点（DOM にさわらない。回帰テストからも呼ぶ） =====
+   採点は部品 GraderCore（grader-core.js）に任せる。正解は文字列で渡し、浮動小数点数で比べない。
+   式の値は「計算を終えた1つの数」で答える。x= は付けない（lhs なし）。整数に等しい小数（-12.0）は○。 */
+// x= を付けた答えへの一言（「1,1」のような読めない入力には部品の一言を出す）
+var SUBST_LHS_MESSAGE = 'x= は付けずに、式の値（数）だけを書こう';
+var SUBST_MESSAGES = {
+  expression: '計算を最後までして、1つの数で答えよう',
+  hasLetter: '文字が残っています。数を代入して計算しよう',
+  unknownLetter: '文字が残っています。数を代入して計算しよう'
+};
+function gradeAnswer(q, raws){
+  var raw = raws && raws[0];
+  // 空欄・空の枠は採点しない（書き直しを促す）
+  if (GraderCore.isBlank(raw) || GraderCore.hasEmptySlot(raw)) return { status: 'empty', reason: 'empty' };
+  return GraderCore.gradeNumber(raw, String(q.answerLatex), {});
+}
+// ×・△のときに出す一言（部品の一言が無いときはアプリの一言。未約分は方針どおり一言なし）
+function gradeMessage(r, raw){
+  if (!r || r.status === 'correct') return '';
+  if (r.reason === 'separator' && /^\s*[a-zA-Zａ-ｚＡ-Ｚ]\s*[=＝]/.test(String(raw == null ? '' : raw))) return SUBST_LHS_MESSAGE;
+  return GraderCore.message(r) || SUBST_MESSAGES[r.reason] || '';
+}
+// 仮想キーボード（タッチ端末）の ⏎ は keydown ではなく beforeinput（inputType: insertLineBreak）で届く。
+// キーボードの Enter（keydown）は部品の onEnter が受けて既定の動きを止めるので、⏎ と二重にならないよう時刻でも確かめる。
+function bindVirtualEnter(mf, fn){
+  let lastKey=0;
+  mf.addEventListener('keydown',e=>{ if(e.key==='Enter') lastKey=Date.now(); },true);
+  mf.addEventListener('beforeinput',e=>{
+    if(e.inputType!=='insertLineBreak') return;
+    e.preventDefault();
+    if(Date.now()-lastKey<400) return;
+    fn();
+  });
+}
+// 問題を締め切ったら仮想キーボードを閉じる（「次へ」を隠さないように）
+function closeVirtualKeyboard(){
+  try{ if(window.mathVirtualKeyboard) window.mathVirtualKeyboard.hide(); }catch(_){}
+  const a=document.activeElement;
+  if(a&&a.tagName==='MATH-FIELD'){ try{ a.blur(); }catch(_){} }
+}
+
+
 (function(){
 
 /* ===== localStorage ===== */
@@ -15,6 +58,9 @@ function saveData(d){ store.set(STORE_KEY, JSON.stringify(d)); }
 
 /* ===== 状態 ===== */
 let level=1, session=[], idx=0, score=0, hintStep=0, locked=false, results=[];
+let reviewMode=false;      // まちがい復習中は履歴に記録しない
+let nextReadyAt=0;         // 採点・ギブアップの直後は「次へ」を押せない（決定の連打で結果を読まずに進まないように）
+const NEXT_GUARD_MS=400;
 let fields=[];
 let lastFocused=null;
 const QN = 5;
@@ -24,45 +70,6 @@ const $ = id=>document.getElementById(id);
 const screens = { start:$('screen-start'), quiz:$('screen-quiz'), result:$('screen-result') };
 function show(name){ Object.values(screens).forEach(s=>s.classList.remove('active')); screens[name].classList.add('active'); }
 function typeset(el){ if(window.MathJax&&MathJax.typesetPromise) MathJax.typesetPromise(el?[el]:undefined).catch(()=>{}); }
-
-/* ===== LaTeX → 数値 ===== */
-function latexToNumber(latex){
-  if(latex==null) return NaN;
-  let s = String(latex).replace(/\s+/g,'');
-  s = s.replace(/\\left|\\right|\\,|\\!|\\;|\\cdot|\\mleft|\\mright/g,'');
-  s = s.replace(/[−ー–—]/g,'-').replace(/[＋]/g,'+');
-  let m = s.match(/^(-?)\\d?frac\{(-?\d+)\}\{(-?\d+)\}$/);
-  if(m){ const sign=m[1]==='-'?-1:1; return sign*(parseFloat(m[2])/parseFloat(m[3])); }
-  m = s.match(/^(-?\d+)\/(-?\d+)$/);
-  if(m){ return parseFloat(m[1])/parseFloat(m[2]); }
-  if(/^-?\d+(\.\d+)?$/.test(s)) return parseFloat(s);
-  return NaN;
-}
-// 1次式 y=ax+b を解析して {a,b} を返す（記述式の式全体採点用）
-function safeNum(str){
-  str=String(str).replace(/^\+/,'');
-  if(/^[-+()\d/.]+$/.test(str) && str!==''){ try{ return Function('return ('+str+')')(); }catch(e){ return NaN; } }
-  return NaN;
-}
-function parseLinear(latex){
-  let s=String(latex||'');
-  s=s.replace(/\\dfrac/g,'\\frac').replace(/\\left|\\right|\\!|\\,|\\;|\\cdot|\\mleft|\\mright/g,'');
-  s=s.replace(/\s+/g,'').replace(/[−ー–—]/g,'-').replace(/[＝]/g,'=').replace(/[＋]/g,'+');
-  const eq=s.indexOf('=');
-  if(eq>=0) s=s.slice(eq+1);
-  s=s.replace(/\\frac\{(-?\d+)\}\{(-?\d+)\}/g,'($1/$2)');
-  let a, rest;
-  const m=s.match(/([+-]?)(\((?:-?\d+\/-?\d+)\)|\d+\.?\d*)?x/);
-  if(m){
-    const sign=m[1]==='-'?-1:1;
-    const coef=m[2];
-    a=(coef===undefined||coef==='')?sign*1:sign*safeNum(coef);
-    rest=s.replace(m[0],'');
-  }else{ a=0; rest=s; }
-  rest=rest.replace(/^\+/,'');
-  const b=(rest===''||rest==='+'||rest==='-')?0:safeNum(rest);
-  return {a,b};
-}
 
 /* ===== レベル選択 ===== */
 document.querySelectorAll('.level-btn').forEach(btn=>{
@@ -82,30 +89,20 @@ function renderHome(){
 }
 
 /* ===== 入力フィールド生成 ===== */
+// 欄は問題ごとに作り直すので、setupMathField は欄を作るたびに1回だけ呼ぶ（要素が新しいので Enter は重ならない）
 function buildFields(q){
   const row=$('answer-row'); row.innerHTML=''; fields=[];
-  const note=document.querySelector('.input-note');
-  if(q.mode==='equation'){
-    const wrap=document.createElement('span'); wrap.className='mf-inline eq-mode';
-    const mf=document.createElement('math-field'); mf.setAttribute('virtual-keyboard-mode','off');
-    wrap.appendChild(mf); row.appendChild(wrap);
-    mf.addEventListener('focus',()=>{ lastFocused=mf; });
-    mf.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); if(!locked) submit(); } });
-    forceHalfWidth(mf);
-    fields.push(mf); lastFocused=mf;
-    note.innerHTML='※「y =」から式を全部入力してね（分数は <span class="kbd">a/b</span> ボタン）';
-    delete note.dataset.orig;
-    typeset(row); return;
-  }
   q.inputs.forEach((inp,i)=>{
     if(inp.before){ const sp=document.createElement('span'); sp.className='ans-fix'; sp.innerHTML=inp.before; row.appendChild(sp); }
     const wrap=document.createElement('span'); wrap.className='mf-inline';
-    const mf=document.createElement('math-field'); mf.setAttribute('virtual-keyboard-mode','off'); mf.dataset.i=i;
+    const mf=document.createElement('math-field'); mf.dataset.i=i;
     wrap.appendChild(mf); row.appendChild(wrap);
     if(inp.after){ const sp=document.createElement('span'); sp.className='ans-fix'; sp.innerHTML=inp.after; row.appendChild(sp); }
     mf.addEventListener('focus',()=>{ lastFocused=mf; });
-    mf.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); if(!locked) submit(); } });
-    forceHalfWidth(mf);
+    GraderCore.setupMathField(mf,{ onEnter:()=>{ if(!locked) submit(); else goNext(); } });
+    bindVirtualEnter(mf,()=>{ if(!locked) submit(); else goNext(); });
+    // タッチ端末では欄をタップすると仮想キーボードが出るように（物理キーボードでは出ない）
+    mf.setAttribute('math-virtual-keyboard-policy','auto'); try{ mf.mathVirtualKeyboardPolicy='auto'; }catch(_){}
     fields.push(mf);
   });
   lastFocused=fields[0]||null;
@@ -122,34 +119,18 @@ document.querySelector('.helper-keys').addEventListener('click',e=>{
   else if(b.dataset.cmd==='clear'){ f.value=''; }
   f.focus();
 });
-function forceHalfWidth(f){
-  if(!f) return;
-  f.setAttribute('inputmode','latin');
-  f.addEventListener('compositionend',ev=>{
-    const data=ev.data;
-    if(data){
-      const c=data.replace(/[０-９]/g,s=>String.fromCharCode(s.charCodeAt(0)-0xFEE0))
-        .replace(/[ａ-ｚ]/g,s=>String.fromCharCode(s.charCodeAt(0)-0xFEE0))
-        .replace(/[Ａ-Ｚ]/g,s=>String.fromCharCode(s.charCodeAt(0)-0xFEE0))
-        .replace(/[＋]/g,'+').replace(/[－ー−]/g,'-').replace(/[／]/g,'/');
-      f.value=''; f.insert(c);
-    }
-  });
-  f.addEventListener('focus',()=>{
-    f.setAttribute('inputmode','latin');
-    const sh=f.shadowRoot; if(sh){ const ta=sh.querySelector('textarea'); if(ta){ ta.setAttribute('inputmode','latin'); ta.setAttribute('autocorrect','off'); ta.setAttribute('lang','en'); } }
-  });
-}
 
 /* ===== ゲーム進行 ===== */
 function startGame(reuse){
   if(!reuse) session=generateSession(level,QN);
+  reviewMode=false;
   idx=0; score=0; results=[];
   $('level-tag').textContent='Lv.'+level;
   show('quiz'); loadQuestion();
 }
 function loadQuestion(){
   locked=false; hintStep=0;
+  resetNote();
   const q=session[idx];
   $('q-counter').textContent=`Q ${idx+1} / ${session.length}`;
   $('progress-fill').style.width=(idx/session.length*100)+'%';
@@ -171,24 +152,20 @@ function loadQuestion(){
 function submit(){
   if(locked) return;
   const q=session[idx];
-  if(q.mode==='equation'){
-    const val=getVal(fields[0]);
-    if(!val||!val.trim()){ flashNote('式を入力してね！'); return; }
-    if(!/y\s*=/.test(String(val).replace(/\\/g,''))){ flashNote('「y =」から入力してね'); return; }
-    const pr=parseLinear(val);
-    const ok = pr && !isNaN(pr.a) && !isNaN(pr.b) && Math.abs(pr.a-q.answers[0])<1e-9 && Math.abs(pr.b-q.answers[1])<1e-9;
-    finishQuestion(ok,[val]);
-    return;
-  }
   const userVals=fields.map(getVal);
-  if(userVals.some(v=>!v||!v.trim())){ flashNote('全部のマスを入力してね！'); return; }
-  const ok = q.answers.every((a,i)=>{
-    const v=latexToNumber(userVals[i]);
-    return !isNaN(v) && Math.abs(v-a)<1e-9;
-  });
-  finishQuestion(ok, userVals);
+  const r=gradeAnswer(q,userVals);
+  // 空欄・空の枠は採点しない（問題は締め切らない）
+  if(r.status==='empty'){ flashNote(userVals.some(v=>GraderCore.hasEmptySlot(v))?'空いている枠があるよ。数を入れてね':'答えを入力してね！'); return; }
+  finishQuestion(r, userVals);
 }
 let noteTimer;
+// 入力の案内を元に戻す（採点後・次の問題で、空欄の案内が残らないように）
+function resetNote(){
+  const note=document.querySelector('.input-note');
+  clearTimeout(noteTimer);
+  if(note&&note.dataset.orig!==undefined){ note.textContent=note.dataset.orig; }
+  if(note) note.style.color='';
+}
 function flashNote(msg){
   const note=document.querySelector('.input-note');
   note.dataset.orig=note.dataset.orig||note.textContent;
@@ -196,7 +173,6 @@ function flashNote(msg){
   clearTimeout(noteTimer); noteTimer=setTimeout(()=>{ note.textContent=note.dataset.orig; note.style.color=''; },1600);
 }
 function userEqLatex(q,userVals){
-  if(q.mode==='equation') return cleanLatex((userVals&&userVals[0])||'?');
   // before/after に含まれる \( \) を除去し、外側で1回だけ数式化（入れ子で壊れるのを防ぐ）
   return q.inputs.map((inp,i)=>{
     const b=(inp.before||'').replace(/\\[()]/g,'');
@@ -204,14 +180,29 @@ function userEqLatex(q,userVals){
     return `${b}${cleanLatex(userVals[i]||'?')}${a}`;
   }).join('');
 }
-function cleanLatex(s){ return String(s).replace(/\\dfrac/g,'\\frac'); }
+// MathJax が知らない MathLive の命令をそろえ、HTML として危ない文字を逃がす（生の LaTeX を画面に漏らさない）
+function cleanLatex(s){
+  return escapeHtml(String(s).replace(/\\dfrac/g,'\\frac').replace(/\\mleft/g,'\\left').replace(/\\mright/g,'\\right')
+    .replace(/\\placeholder\{[^{}]*\}/g,'\\square').replace(/(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)/g,'\\frac{$1}{$2}'));
+}
+function escapeHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function markIcon(status){ return status==='correct'?'⭕':status==='negDenominator'?'△':'❌'; }
 
-function finishQuestion(ok,userVals,gaveUp){
+// r: 採点結果（GraderCore）。ギブアップのときは null
+function finishQuestion(r,userVals,gaveUp){
   locked=true;
+  nextReadyAt=Date.now()+NEXT_GUARD_MS;
+  resetNote();
+  closeVirtualKeyboard();
   const q=session[idx];
+  const status=gaveUp?'wrong':r.status;
+  const ok=status==='correct';
   if(ok) score+=20;
   $('score-display').textContent=score+'点';
-  results.push({ q, userVals: gaveUp?null:userVals, ok });
+  // ギブアップでも、何か書いてあればその答えを「あなたの答え」に残す
+  const typed=(userVals||[]).some(v=>!GraderCore.isBlank(v));
+  const shownVals=(gaveUp&&!typed)?null:userVals;
+  results.push({ q, userVals: shownVals, ok, status });
   const fb=$('feedback-box');
   if(ok){
     fb.className='feedback-box ok';
@@ -222,7 +213,7 @@ function finishQuestion(ok,userVals,gaveUp){
   else{
     fb.className='feedback-box hidden';
     fb.innerHTML='';
-    appendCorrection(q,userVals,gaveUp);
+    appendCorrection(q,shownVals,gaveUp,r);
   }
   $('submit-btn').classList.add('hidden'); $('hint-btn').classList.add('hidden');
   $('next-btn').classList.remove('hidden');
@@ -252,18 +243,21 @@ function appendHint(html,stepNo,isAnswer){
   typeset(box);
   box.scrollTop=box.scrollHeight;
 }
-function appendCorrection(q,userVals,gaveUp){
+function appendCorrection(q,userVals,gaveUp,r){
   const box=$('hint-text');
   box.classList.remove('hidden');
   const ph=box.querySelector('.hint-placeholder');
   if(ph) ph.remove();
   const old=box.querySelector('.correction-card');
   if(old) old.remove();
+  const tri=!gaveUp&&r&&r.status==='negDenominator';
+  const msg=gaveUp?'':gradeMessage(r,userVals&&userVals[0]);
   const block=document.createElement('div');
-  block.className='correction-card';
-  block.innerHTML=`<span class="correction-title">${gaveUp?'🏳️ ギブアップ':'❌ ざんねん…'}</span>
+  block.className='correction-card'+(tri?' is-partial':'');
+  block.innerHTML=`<span class="correction-title">${gaveUp?'🏳️ ギブアップ':tri?'△ おしい！（0点）':'❌ ざんねん…'}</span>
+    ${msg?`<div class="correction-msg">${escapeHtml(msg)}</div>`:''}
     <div><span class="correction-label">正しい答え</span> \\(${q.answerLatex}\\)</div>
-    <div><span class="correction-label">あなたの答え</span> ${gaveUp?'（なし）':`\\(${userEqLatex(q,userVals)}\\)`}</div>
+    <div><span class="correction-label">あなたの答え</span> ${!userVals?'（なし）':`\\(${userEqLatex(q,userVals)}\\)`}</div>
     <div><span class="correction-label">解き方</span> ${q.solution}</div>`;
   box.appendChild(block);
   typeset(box);
@@ -276,14 +270,28 @@ $('hint-btn').onclick=async()=>{
     if(!(await showConfirm({title:'答えを見る？',message:'次のヒントは答えだよ！見ると不正解（ギブアップ）になります。',okText:'見る',danger:true}))) return;
     if(locked) return;
     appendHint(q.hints[q.hints.length-1], hintStep+1, true);
-    finishQuestion(false, fields.map(getVal), true); return;
+    finishQuestion(null, fields.map(getVal), true); return;
   }
   appendHint(q.hints[hintStep], hintStep+1, false);
   hintStep++;
   if(hintStep>=q.hints.length-1) $('hint-btn').textContent='⚠️ 答えを見る';
 };
 
-$('next-btn').onclick=()=>{ idx++; if(idx>=session.length) showResult(); else loadQuestion(); };
+// 次の問題へ（採点・ギブアップの直後の少しの間と、採点前は進まない）
+function goNext(){
+  if(!locked || Date.now()<nextReadyAt) return;
+  if(!screens.quiz.classList.contains('active')) return;
+  idx++; if(idx>=session.length) showResult(); else loadQuestion();
+}
+$('next-btn').onclick=goNext;
+// 採点後の Enter で次へ（欄の外にフォーカスがあるとき。欄の中は onEnter、ボタンはボタン自身が受ける）
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Enter'||e.isComposing||e.keyCode===229) return;
+  const t=e.target;
+  if(t&&(t.tagName==='MATH-FIELD'||t.tagName==='BUTTON'||t.tagName==='INPUT')) return;
+  if(!$('modal-overlay').classList.contains('hidden')) return;
+  if(locked){ e.preventDefault(); goNext(); }
+});
 
 /* ===== 結果 ===== */
 function showResult(){
@@ -295,14 +303,16 @@ function showResult(){
                  :['📘 もう一回チャレンジ！','💪 おしい！復習しよう','🌱 まちがいは成長のチャンス'];
   $('result-badge').textContent=pick(msgs);
   if(pass) try{ burst(); }catch(_){}
-  const d=loadData(); d.high=Math.max(d.high||0,score); d.history=d.history||[];
-  d.history.push({ date:new Date().toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}), score, total:max, level });
-  if(d.history.length>50) d.history=d.history.slice(-50); saveData(d);
+  if(!reviewMode){ // まちがい復習の得点は履歴・最高スコアに入れない
+    const d=loadData(); d.high=Math.max(d.high||0,score); d.history=d.history||[];
+    d.history.push({ date:new Date().toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}), score, total:max, level });
+    if(d.history.length>50) d.history=d.history.slice(-50); saveData(d);
+  }
   const wrong=results.filter(r=>!r.ok);
   $('review-wrong-btn').classList.toggle('hidden',wrong.length===0);
   $('review-list').innerHTML=results.map((r,i)=>`<div class="review-item ${r.ok?'ok':'ng'}">
-      <div class="ri-q">${r.ok?'⭕':'❌'} 第${i+1}問　${r.q.label}</div>
-      <div class="ri-ans">あなた: \\(${r.userVals?userEqLatex(r.q,r.userVals):'なし'}\\) ／ 正解: \\(${r.q.answerLatex}\\)</div></div>`).join('');
+      <div class="ri-q">${markIcon(r.status)} 第${i+1}問　${r.q.display||''}　${(r.q.extra||'').replace(/<\/?div[^>]*>/g,'')}</div>
+      <div class="ri-ans">あなた: ${r.userVals?`\\(${userEqLatex(r.q,r.userVals)}\\)`:'なし'} ／ 正解: \\(${r.q.answerLatex}\\)</div></div>`).join('');
   typeset($('review-list'));
 }
 function pick(a){ return a[Math.floor(Math.random()*a.length)]; }
@@ -317,7 +327,7 @@ $('home-btn').onclick=()=>{ renderHome(); show('start'); };
 $('review-wrong-btn').onclick=()=>{
   const wrong=results.filter(r=>!r.ok).map((r,i)=>({ ...r.q, id:i }));
   if(!wrong.length) return;
-  session=wrong; idx=0; score=0; results=[]; $('level-tag').textContent='復習'; show('quiz'); loadQuestion();
+  session=wrong; idx=0; score=0; results=[]; reviewMode=true; $('level-tag').textContent='復習'; show('quiz'); loadQuestion();
 };
 $('reset-btn').onclick=()=>{ showConfirm({title:'履歴を消す？',message:'学習履歴と最高スコアを消すよ。',okText:'消す',danger:true}).then(ok=>{ if(ok){ store.del(STORE_KEY); renderHome(); } }); };
 

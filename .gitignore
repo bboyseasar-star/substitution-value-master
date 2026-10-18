@@ -1,3 +1,19 @@
 .DS_Store
 AGENTS.md
 CLAUDE.md
+
+# === Secrets & Credentials (added by hina) ===
+.env
+.env.*
+credentials*
+*.secret.*
+*password*
+*.key
+*.pem
+# clasp (GAS)
+.clasp.json
+.clasprc.json
+
+# 公開しない記録（採点判定テスト・リーガル確認）
+ANSWER_QA.md
+LEGAL_REVIEW.md
