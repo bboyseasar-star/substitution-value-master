@@ -350,24 +350,50 @@ function showConfirm({title,message,okText='OK',cancelText='キャンセル',dan
 function initMemo(){
   const canvas=$('memo-canvas'); if(!canvas) return;
   const ctx=canvas.getContext('2d');
-  let drawing=false, last=null;
-  function resize(){
+  // 書いた線の控え（欄がいちばん大きかったときの大きさで持つ。欄が縮んでも線を失わない）
+  const store=document.createElement('canvas'); const sctx=store.getContext('2d');
+  let drawing=false, last=null, curDpr=1;
+  function setStyle(c,dpr){ c.setTransform(dpr,0,0,dpr,0,0); c.lineWidth=2.5; c.lineCap='round'; c.lineJoin='round'; c.strokeStyle='#334155'; }
+  // 欄の見た目の大きさに、内部の大きさを合わせる（大きさが変わったときだけ。clear=true なら必ず消す）
+  function fit(clear){
     const r=canvas.getBoundingClientRect();
     if(r.width<=0||r.height<=0) return;
     const dpr=window.devicePixelRatio||1;
-    canvas.width=Math.round(r.width*dpr); canvas.height=Math.round(r.height*dpr);
-    ctx.setTransform(dpr,0,0,dpr,0,0);
-    ctx.lineWidth=2.5; ctx.lineCap='round'; ctx.lineJoin='round'; ctx.strokeStyle='#334155';
+    const w=Math.round(r.width*dpr), h=Math.round(r.height*dpr);
+    if(!clear&&canvas.width===w&&canvas.height===h&&curDpr===dpr) return;
+    if(clear){ store.width=w; store.height=h; }
+    else{
+      const k=dpr/curDpr;
+      const sw=Math.max(Math.round(store.width*k),w), sh=Math.max(Math.round(store.height*k),h);
+      if(sw!==store.width||sh!==store.height){
+        const tmp=document.createElement('canvas'); tmp.width=store.width; tmp.height=store.height;
+        tmp.getContext('2d').drawImage(store,0,0);
+        store.width=sw; store.height=sh;
+        sctx.drawImage(tmp,0,0,tmp.width*k,tmp.height*k);
+      }
+    }
+    canvas.width=w; canvas.height=h;
+    ctx.setTransform(1,0,0,1,0,0); ctx.drawImage(store,0,0);
+    curDpr=dpr; setStyle(ctx,dpr); setStyle(sctx,dpr);
   }
-  function pos(e){ const r=canvas.getBoundingClientRect(); return {x:e.clientX-r.left,y:e.clientY-r.top}; }
-  canvas.addEventListener('pointerdown',e=>{ drawing=true; last=pos(e); try{canvas.setPointerCapture(e.pointerId);}catch(_){} e.preventDefault(); });
-  canvas.addEventListener('pointermove',e=>{ if(!drawing) return; const p=pos(e); ctx.beginPath(); ctx.moveTo(last.x,last.y); ctx.lineTo(p.x,p.y); ctx.stroke(); last=p; e.preventDefault(); });
+  // ペン先の位置（見た目と内部の大きさがずれていても、倍率で補正する）
+  function pos(e){
+    const r=canvas.getBoundingClientRect();
+    const sx=r.width>0?canvas.width/r.width/curDpr:1, sy=r.height>0?canvas.height/r.height/curDpr:1;
+    return {x:(e.clientX-r.left)*sx,y:(e.clientY-r.top)*sy};
+  }
+  function line(c,a,b){ c.beginPath(); c.moveTo(a.x,a.y); c.lineTo(b.x,b.y); c.stroke(); }
+  canvas.addEventListener('pointerdown',e=>{ fit(false); drawing=true; last=pos(e); try{canvas.setPointerCapture(e.pointerId);}catch(_){} e.preventDefault(); });
+  canvas.addEventListener('pointermove',e=>{ if(!drawing) return; const p=pos(e); line(ctx,last,p); line(sctx,last,p); last=p; e.preventDefault(); });
   const stop=()=>{ drawing=false; last=null; };
   canvas.addEventListener('pointerup',stop); canvas.addEventListener('pointercancel',stop); canvas.addEventListener('pointerleave',stop);
-  $('memo-clear').addEventListener('click',()=>{ ctx.clearRect(0,0,canvas.width,canvas.height); });
-  window.addEventListener('resize',resize);
-  window.clearMemo=()=>{ resize(); };
-  resize();
+  const wipe=c=>{ c.save(); c.setTransform(1,0,0,1,0,0); c.clearRect(0,0,c.canvas.width,c.canvas.height); c.restore(); };
+  $('memo-clear').addEventListener('click',()=>{ wipe(ctx); wipe(sctx); });
+  window.addEventListener('resize',()=>fit(false));
+  if(window.ResizeObserver){ new ResizeObserver(()=>fit(false)).observe(canvas); }
+  // クイズ表示時・問題切替時にサイズを取り直して消す
+  window.clearMemo=()=>{ fit(true); };
+  fit(true);
 }
 
 /* ===== 起動 ===== */
